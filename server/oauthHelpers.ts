@@ -58,8 +58,16 @@ export function getCallbackPath(provider: OAuthProvider): string {
 }
 
 export function getAppUrl(): string {
-  const raw = process.env["APP_URL"] || "http://localhost:3000";
-  return raw.replace(/\/+$/, "");
+  const explicit = process.env["APP_URL"]?.trim();
+  if (explicit) return explicit.replace(/\/+$/, "");
+
+  const vercelProd = process.env["VERCEL_PROJECT_PRODUCTION_URL"]?.trim();
+  if (vercelProd) return `https://${vercelProd.replace(/^https?:\/\//i, "").replace(/\/+$/, "")}`;
+
+  const vercelPreview = process.env["VERCEL_URL"]?.trim();
+  if (vercelPreview) return `https://${vercelPreview.replace(/^https?:\/\//i, "").replace(/\/+$/, "")}`;
+
+  return "http://localhost:3000";
 }
 
 export function getExpectedOrigin(): string {

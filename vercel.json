@@ -1,0 +1,24 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "functions": {
+    "api/index.mjs": {
+      "maxDuration": 60
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index?__vercel_path=/api/$1"
+    },
+    {
+      "source": "/auth/(.*)",
+      "destination": "/api/index?__vercel_path=/auth/$1"
+    },
+    {
+      "source": "/((?!api/|auth/|assets/|src/assets/).*)",
+      "destination": "/index.html"
+    }
+  ]
+}
