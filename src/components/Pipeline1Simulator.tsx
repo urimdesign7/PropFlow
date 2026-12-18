@@ -685,76 +685,79 @@ export function Pipeline1Simulator({ onRecordAudit }: Pipeline1SimulatorProps) {
 
           {!result && !loading && error && (
             <div className="space-y-4">
-              {/* Stage 1 Status + Real Google News RSS Articles (if collected) */}
-              <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
-                  <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                    {error.collectedArticles && error.collectedArticles.length > 0 ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-                    ) : (
-                      <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
-                    )}
-                    <span>
-                      1단계 ·{" "}
-                      {error.collectedArticles && error.collectedArticles.length > 0
-                        ? `Google 뉴스 RSS 1차 수집 완료 (${error.collectedArticles.length}건)`
-                        : "1차 Google 뉴스 RSS 실패 · 2차 그라운딩 전환"}
+              {/* Stage 1 Status + Real Google News RSS Articles (only when backend executed Stage 1) */}
+              {(error.collectionMode || error.stageFailed) && (
+                <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                    <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                      {error.collectedArticles && error.collectedArticles.length > 0 ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
+                      )}
+                      <span>
+                        1단계 ·{" "}
+                        {error.collectedArticles && error.collectedArticles.length > 0
+                          ? `Google 뉴스 RSS 1차 수집 완료 (${error.collectedArticles.length}건)`
+                          : "1차 Google 뉴스 RSS 실패 · 2차 그라운딩 전환"}
+                      </span>
+                    </div>
+                    <span className="text-xs font-mono text-slate-500">
+                      {error.collectionMode === "rss_primary"
+                        ? "RSS_PRIMARY_OK"
+                        : "FALLBACK_TO_GROUNDING"}
                     </span>
                   </div>
-                  <span className="text-xs font-mono text-slate-500">
-                    {error.collectionMode === "rss_primary"
-                      ? "RSS_PRIMARY_OK"
-                      : "FALLBACK_TO_GROUNDING"}
-                  </span>
-                </div>
 
-                {error.collectedArticles && error.collectedArticles.length > 0 ? (
-                  <div className="space-y-2.5">
-                    <p className="text-xs text-slate-600">
-                      Google 뉴스 RSS로 아래 최신 기사를 정상 수집했으나, 이어지는 2단계(Gemini HTML 생성)에서 할당량 오류가 발생해 수집된 원문만 먼저 표시합니다.
-                    </p>
-                    <div className="border border-slate-200 rounded-md divide-y divide-slate-100 max-h-[340px] overflow-y-auto">
-                      {error.collectedArticles.map((article, idx) => (
-                        <div key={idx} className="p-3.5 space-y-1 text-xs">
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-                            <span className="font-semibold text-blue-700">
-                              {article.keyword}
-                              {article.source ? ` · ${article.source}` : ""}
-                            </span>
-                            <span className="font-mono tabular-nums">{article.pubDate}</span>
+                  {error.collectedArticles && error.collectedArticles.length > 0 ? (
+                    <div className="space-y-2.5">
+                      <p className="text-xs text-slate-600">
+                        Google 뉴스 RSS로 아래 최신 기사를 정상 수집했으나, 이어지는 2단계(Gemini HTML 생성)에서 할당량 오류가 발생해 수집된 원문만 먼저 표시합니다.
+                      </p>
+                      <div className="border border-slate-200 rounded-md divide-y divide-slate-100 max-h-[340px] overflow-y-auto">
+                        {error.collectedArticles.map((article, idx) => (
+                          <div key={idx} className="p-3.5 space-y-1 text-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                              <span className="font-semibold text-blue-700">
+                                {article.keyword}
+                                {article.source ? ` · ${article.source}` : ""}
+                              </span>
+                              <span className="font-mono tabular-nums">{article.pubDate}</span>
+                            </div>
+                            <a
+                              href={article.link}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="font-semibold text-slate-900 hover:text-blue-700 hover:underline inline-flex items-center gap-1"
+                            >
+                              <span>{article.title}</span>
+                              <ExternalLink className="w-3 h-3 shrink-0" />
+                            </a>
+                            <p className="text-slate-600 leading-relaxed">{article.description}</p>
                           </div>
-                          <a
-                            href={article.link}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="font-semibold text-slate-900 hover:text-blue-700 hover:underline inline-flex items-center gap-1"
-                          >
-                            <span>{article.title}</span>
-                            <ExternalLink className="w-3 h-3 shrink-0" />
-                          </a>
-                          <p className="text-slate-600 leading-relaxed">{article.description}</p>
-                        </div>
-                      ))}
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-600 leading-relaxed">
-                    {error.fallbackReason ||
-                      "Google 뉴스 RSS 수집에 실패하여 2차 Gemini Google Search 그라운딩으로 전환했습니다."}
-                  </p>
-                )}
-              </div>
+                  ) : (
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      {error.fallbackReason ||
+                        "Google 뉴스 RSS 수집에 실패하여 2차 Gemini Google Search 그라운딩으로 전환했습니다."}
+                    </p>
+                  )}
+                </div>
+              )}
 
-              {/* Stage 2 Gemini Error Status */}
+              {/* Stage 2 / Server Error Status */}
               <div className="bg-red-50 border border-red-200 rounded-lg p-5 space-y-2 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 font-bold text-red-800 text-sm">
                     <AlertCircle className="w-4 h-4 shrink-0" />
                     <span>
-                      2단계 ·{" "}
                       {error.stageFailed === "stage2_grounding"
-                        ? "Gemini Google Search 그라운딩 중단"
-                        : "Gemini HTML 생성 중단"}
+                        ? "2단계 · Gemini Google Search 그라운딩 중단"
+                        : error.stageFailed
+                        ? "2단계 · Gemini HTML 생성 중단"
+                        : "서버 API 연결 오류"}
                     </span>
                   </div>
                   {error.code && (
