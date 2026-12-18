@@ -56,6 +56,10 @@ interface GeneratedBlogResult {
   htmlContent: string;
   groundingSources: GroundingSource[];
   scheduledAt: string;
+  elapsedMs?: number;
+  speedMode?: "fast" | "quality";
+  modelUsed?: string;
+  rssCacheHit?: boolean;
 }
 
 type PreviewTab = "preview" | "html" | "export";
@@ -242,13 +246,26 @@ export function Pipeline1Simulator({ onRecordAudit }: Pipeline1SimulatorProps) {
   const [tone, setTone] = useState(
     "전문적이면서 실수요자가 이해하기 쉬운 아침 브리핑 톤"
   );
+  const [speedMode, setSpeedMode] = useState<"fast" | "quality">("fast");
 
   const [loading, setLoading] = useState(false);
+  const [elapsedTenths, setElapsedTenths] = useState(0);
   const [error, setError] = useState<Pipeline1ErrorState | null>(null);
   const [result, setResult] = useState<GeneratedBlogResult | null>(null);
   const [activeTab, setActiveTab] = useState<PreviewTab>("preview");
   const [hitlStatus, setHitlStatus] = useState<HitlDecision>("pending");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!loading) {
+      setElapsedTenths(0);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setElapsedTenths((prev) => prev + 1);
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [loading]);
 
   // Naver Blog SmartEditor ONE 1-Click Publish Helper (Zero API key / zero password)
   const [naverBlogId, setNaverBlogId] = useState<string>(() => {
@@ -308,7 +325,7 @@ export function Pipeline1Simulator({ onRecordAudit }: Pipeline1SimulatorProps) {
     setRichCopyFeedback(null);
 
     try {
-      const requestBody = JSON.stringify({ keywords, tone, publishDate });
+      const requestBody = JSON.stringify({ keywords, tone, publishDate, speedMode });
       let resp = await fetch("/api/pipeline1/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -487,6 +504,44 @@ export function Pipeline1Simulator({ onRecordAudit }: Pipeline1SimulatorProps) {
               </div>
             </div>
 
+            {/* Generation Speed Mode */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-slate-700">
+                  생성 속도 모드
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  {speedMode === "fast"
+                    ? "경량 고속 엔진(Flash Lite) · 약 2~4초"
+                    : "심층 추론 엔진(Hydrogen) · 정밀 분석"}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-md">
+                <button
+                  type="button"
+                  onClick={() => setSpeedMode("fast")}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors cursor-pointer ${
+                    speedMode === "fast"
+                      ? "bg-white text-blue-700 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  고속 생성 (추천 · ~3초)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSpeedMode("quality")}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors cursor-pointer ${
+                    speedMode === "quality"
+                      ? "bg-white text-slate-900 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  정밀 분석 (고품질)
+                </button>
+              </div>
+            </div>
+
             {/* Keyword Management */}
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
@@ -582,12 +637,18 @@ export function Pipeline1Simulator({ onRecordAudit }: Pipeline1SimulatorProps) {
               {loading ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  하이브리드 뉴스 수집 및 HTML 생성 중...
+                  <span>
+                    {speedMode === "fast" ? "고속 수집·HTML 생성 중..." : "정밀 수집·HTML 생성 중..."}{" "}
+                    <span className="font-mono tabular-nums">
+                      ({(elapsedTenths / 10).toFixed(1)}초)
+                    </span>
+                  </span>
                 </>
               ) : (
                 <>
                   <Play className="w-4 h-4" />
-                  파이프라인 1 실행 (Google 뉴스 RSS 1차 → 그라운딩 폴백)
+                  파이프라인 1 실행 (
+                  {speedMode === "fast" ? "고속 모드 · RSS 1차 수집" : "정밀 모드 · RSS 1차 수집"})
                 </>
               )}
             </button>
@@ -800,13 +861,23 @@ export function Pipeline1Simulator({ onRecordAudit }: Pipeline1SimulatorProps) {
                   <div className="space-y-0.5">
                     <div className="text-xs text-slate-500">
                       {result.collectionMode === "rss_primary"
-                        ? "1차 Google 뉴스 RSS 수집 (키 불필요)"
+                        ? "1차 Google 뉴스 RSS 수집"
                         : "2차 Gemini Google Search 폴백"}{" "}
                       ·{" "}
                       <span className="font-mono font-semibold text-slate-800 tabular-nums">
                         출처 {result.groundingSources.length}건 · 핵심{" "}
                         {result.deduplicationReport.uniqueTopicCount}개 주제
                       </span>
+                      {typeof result.elapsedMs === "number" && (
+                        <>
+                          {" "}
+                          ·{" "}
+                          <span className="font-mono font-semibold text-emerald-700 tabular-nums">
+                            {(result.elapsedMs / 1000).toFixed(1)}초 완료
+                            {result.rssCacheHit ? " (RSS 캐시)" : ""}
+                          </span>
+                        </>
+                      )}
                     </div>
                     <h2 className="text-base font-bold text-slate-900">{result.seoTitle}</h2>
                   </div>

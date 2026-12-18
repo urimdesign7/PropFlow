@@ -241,20 +241,21 @@ let primaryModelCooldownUntil = 0;
 async function generateWithRetry(
   ai: GoogleGenAI,
   params: Parameters<GoogleGenAI["models"]["generateContent"]>[0],
-  options: { allowLiteFallback?: boolean } = {}
+  options: { allowLiteFallback?: boolean; timeoutMs?: number } = {}
 ) {
   let lastError: unknown;
   const startedAt = Date.now();
+  const isLiteRequested = String(params.model) === "gemini-3.5-flash-lite";
   const isPrimaryCoolingDown =
     options.allowLiteFallback &&
-    String(params.model) !== "gemini-3.5-flash-lite" &&
+    !isLiteRequested &&
     Date.now() < primaryModelCooldownUntil;
 
-  if (!isPrimaryCoolingDown) {
+  if (!isPrimaryCoolingDown && !isLiteRequested) {
     try {
       return await withPromiseTimeout(
         ai.models.generateContent(params),
-        13000,
+        options.timeoutMs ?? 18000,
         String(params.model)
       );
     } catch (err) {
@@ -270,19 +271,40 @@ async function generateWithRetry(
         // Put congested/quota-limited primary model on a 3-minute cooldown
         primaryModelCooldownUntil = Date.now() + 3 * 60 * 1000;
       } else {
-        await new Promise((resolve) => setTimeout(resolve, 700));
+        await new Promise((resolve) => setTimeout(resolve, 600));
         return await withPromiseTimeout(
           ai.models.generateContent(params),
-          14000,
+          options.timeoutMs ?? 18000,
           String(params.model)
         );
       }
     }
   }
 
-  // Multi-attempt fallback to fast gemini-3.5-flash-lite within proxy timeout budget
+  // Fast gemini-3.5-flash-lite path (or fallback when primary model is cooling down/slow)
   const fallbackConfig = { ...(params.config ?? {}) };
   delete (fallbackConfig as { thinkingConfig?: unknown }).thinkingConfig;
+
+  if (isLiteRequested) {
+    try {
+      return await withPromiseTimeout(
+        ai.models.generateContent({
+          ...params,
+          model: "gemini-3.5-flash-lite",
+          config: fallbackConfig,
+        }),
+        options.timeoutMs ?? 15000,
+        "gemini-3.5-flash-lite"
+      );
+    } catch (liteErr) {
+      lastError = liteErr;
+      const status = extractGeminiStatus(liteErr);
+      const isRetryable = status === 429 || status === 503 || status === 504;
+      if (!isRetryable) {
+        throw liteErr;
+      }
+    }
+  }
 
   const backoffDelays = [350, 900, 1600];
   for (let attempt = 0; attempt < backoffDelays.length; attempt += 1) {
@@ -1145,8 +1167,11 @@ export function createApiApp(): express.Express {
   }
 
   type RssCollectResult =
-    | { ok: true; articles: RssArticle[] }
+    | { ok: true; articles: RssArticle[]; fromCache?: boolean }
     | { ok: false; reasonCode: string; reason: string };
+
+  const RSS_CACHE_TTL_MS = 5 * 60 * 1000;
+  const rssCache = new Map<string, { expiresAt: number; articles: RssArticle[] }>();
 
   function decodeXmlEntities(raw: string): string {
     return raw
@@ -1205,6 +1230,9 @@ export function createApiApp(): express.Express {
       if (!description || description === title) {
         description = rawSource ? `${rawSource} 보도 · ${title}` : title;
       }
+      if (description.length > 160) {
+        description = `${description.slice(0, 157)}...`;
+      }
 
       items.push({
         keyword,
@@ -1221,8 +1249,14 @@ export function createApiApp(): express.Express {
 
   async function collectGoogleNewsRssArticles(
     keywords: string[],
-    perKeyword = 5
+    perKeyword = 3
   ): Promise<RssCollectResult> {
+    const cacheKey = `${perKeyword}:${[...keywords].map((k) => k.trim()).sort().join("|")}`;
+    const cached = rssCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { ok: true, articles: cached.articles, fromCache: true };
+    }
+
     const collected: RssArticle[] = [];
     const seenLinks = new Set<string>();
     const seenTitles = new Set<string>();
@@ -1239,7 +1273,7 @@ export function createApiApp(): express.Express {
             "User-Agent": "Mozilla/5.0 (compatible; PropFlowBot/1.0)",
             Accept: "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
           },
-          signal: AbortSignal.timeout(5000),
+          signal: AbortSignal.timeout(2800),
         });
 
         if (!resp.ok) {
@@ -1279,23 +1313,33 @@ export function createApiApp(): express.Express {
       };
     }
 
-    return { ok: true, articles: collected };
+    rssCache.set(cacheKey, {
+      expiresAt: Date.now() + RSS_CACHE_TTL_MS,
+      articles: collected,
+    });
+
+    return { ok: true, articles: collected, fromCache: false };
   }
 
   // Pipeline 1: Hybrid News Collection (Keyless Google News RSS Primary -> Gemini Search Grounding Fallback) -> SEO HTML
   app.post("/api/pipeline1/generate", async (req, res) => {
+    const pipelineStartedAt = Date.now();
     let collectionMode: "rss_primary" | "gemini_grounding_fallback" = "rss_primary";
     let fallbackReason: string | undefined;
     let collectedArticles: RssArticle[] = [];
     const groundingSources: Array<{ title: string; uri: string }> = [];
     let currentStage: "stage1_rss" | "stage2_grounding" | "stage2_html" = "stage1_rss";
+    let rssCacheHit = false;
 
     try {
       const {
         keywords = ["부동산 정책", "아파트 분양", "기준금리"],
         tone = "전문적이면서 실수요자가 이해하기 쉬운 아침 브리핑 톤",
         publishDate,
+        speedMode = "fast",
       } = req.body ?? {};
+      const isFastMode = speedMode !== "quality";
+      const targetModel = isFastMode ? "gemini-3.5-flash-lite" : "gemini-4-hydrogen";
 
       const cleanKeywords: string[] = Array.isArray(keywords)
         ? keywords.map((k: unknown) => String(k ?? "").trim()).filter(Boolean).slice(0, 6)
@@ -1312,23 +1356,25 @@ export function createApiApp(): express.Express {
           ? publishDate
           : new Date().toISOString().slice(0, 10);
 
-      // Step 1: Try Keyless Google News RSS first (free, unlimited) to preserve Gemini Search Grounding quota
+      // Step 1: Try Keyless Google News RSS first (free, cached 5m, 3 articles/keyword for fast LLM turnaround)
       let researchBrief = "";
 
-      const rssResult = await collectGoogleNewsRssArticles(cleanKeywords, 5).catch((err) => ({
+      const rssResult = await collectGoogleNewsRssArticles(cleanKeywords, 3).catch((err) => ({
         ok: false as const,
         reasonCode: "RSS_NETWORK_ERROR",
         reason: `Google 뉴스 RSS 연결 오류(${err instanceof Error ? err.message : "unknown"})로 Gemini Google Search 그라운딩으로 자동 전환했습니다.`,
       }));
 
       if (rssResult.ok) {
+        rssCacheHit = Boolean(rssResult.fromCache);
         collectedArticles = rssResult.articles;
         researchBrief = rssResult.articles
+          .slice(0, 12)
           .map(
             (a, idx) =>
-              `[${idx + 1}] (${a.keyword}${a.source ? ` · ${a.source}` : ""}) ${a.title}\n- 게시일: ${a.pubDate}\n- 요약: ${a.description}\n- 출처: ${a.link}`
+              `[${idx + 1}] (${a.keyword}${a.source ? ` · ${a.source}` : ""}) ${a.title} | ${a.pubDate} | ${a.description}`
           )
-          .join("\n\n");
+          .join("\n");
 
         for (const a of rssResult.articles) {
           groundingSources.push({
@@ -1345,21 +1391,20 @@ export function createApiApp(): express.Express {
 기준 날짜: ${targetDate} (최근 대한민국 부동산 최신 뉴스 우선)
 검색 키워드: ${cleanKeywords.join(", ")}
 
-위 각 키워드별로 대한민국 최신 부동산 뉴스 핵심 기사를 3~5건씩 Google 검색으로 찾아 팩트 위주로 정리하세요.
-각 항목에 언론사, 보도 시점, 핵심 정책/분양/금리 수치와 배경을 정확히 기재하고, 오래된 과거 기사는 제외하세요.
+각 키워드별로 대한민국 최신 부동산 뉴스 핵심 기사 2~3건씩만 Google 검색으로 찾아 언론사·보도일·핵심 수치를 간결하게 정리하세요.
 `;
 
         const groundedResponse = await generateWithRetry(
           ai,
           {
-            model: "gemini-4-hydrogen",
+            model: targetModel,
             contents: searchPrompt,
             config: {
               tools: [{ googleSearch: {} }],
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              ...(isFastMode ? {} : { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }),
             },
           },
-          { allowLiteFallback: true }
+          { allowLiteFallback: true, timeoutMs: isFastMode ? 14000 : 20000 }
         );
 
         researchBrief = (groundedResponse.text ?? "").trim();
@@ -1379,7 +1424,7 @@ export function createApiApp(): express.Express {
         }
       }
 
-      // Step 2: Deduplicate overlapping stories and produce structured SEO HTML
+      // Step 2: Deduplicate overlapping stories and produce crisp structured SEO HTML
       currentStage = "stage2_html";
       const sourceLabel =
         collectionMode === "rss_primary"
@@ -1387,15 +1432,15 @@ export function createApiApp(): express.Express {
           : "Gemini Google Search Grounding(2차 자동 폴백)";
 
       const formatPrompt = `
-당신은 대한민국 부동산 전문 에디터이자 SEO 콘텐츠 자동화 파이프라인의 핵심 LLM 모듈입니다.
-아래는 ${sourceLabel}로 수집한 최신 부동산 뉴스 리서치 브리프입니다.
+당신은 대한민국 부동산 전문 에디터입니다.
+아래는 ${sourceLabel}로 수집한 최신 부동산 뉴스 브리프입니다.
 
-1. 동일 이슈를 다루는 중복 내용을 식별·병합하여 deduplicationReport에 기록하세요.
-2. '${cleanKeywords.join("', '")}' 축으로 구조화된 시맨틱 HTML 브리핑 포스트(htmlContent)를 작성하세요.
-3. HTML은 <h2>, <h3>, <p>, <ul>, <li>, <blockquote>, <table>, <strong> 등 시맨틱 태그만 사용하고 <script>, <style>, <iframe> 태그는 절대 포함하지 마세요.
-4. 본문 하단에 '오늘의 실수요자·투자자 체크포인트' 요약 표를 포함하세요.
-5. 작성 톤: ${tone}
-6. 발행 기준 시각: ${targetDate} 08:30 KST
+요구사항:
+1. 중복 기사를 식별·병합해 deduplicationReport에 간결히 기록하세요(mergedNotes는 핵심 3~4건).
+2. '${cleanKeywords.join("', '")}' 축으로 읽기 쉬운 시맨틱 HTML 브리핑(htmlContent)을 작성하세요.
+3. 분량은 핵심 이슈 3~4개 중심, 전체 1,200~1,800자 내외로 간결하고 밀도 있게 작성하고, 하단에 '오늘의 실수요자·투자자 체크포인트' 요약 <table> 1개를 포함하세요.
+4. HTML은 <h2>, <h3>, <p>, <ul>, <li>, <blockquote>, <table>, <strong>만 사용하고 <script>, <style>, <iframe>은 절대 포함하지 마세요.
+5. 작성 톤: ${tone} / 발행 기준 시각: ${targetDate} 08:30 KST
 
 [수집된 뉴스 브리프]
 ${researchBrief}
@@ -1404,12 +1449,12 @@ ${researchBrief}
       const structuredResponse = await generateWithRetry(
         ai,
         {
-          model: "gemini-4-hydrogen",
+          model: targetModel,
           contents: formatPrompt,
           config: {
             systemInstruction:
-              "항상 한국어로 응답하고, 지정된 JSON 스키마를 정확히 준수하세요. 허위 수치나 확정적 투자 권유 문구는 배제하고 객관적 팩트와 실무적 시사점만 제공하세요.",
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              "항상 한국어로 응답하고, 지정된 JSON 스키마를 정확히 준수하세요. 허위 수치나 확정적 투자 권유 문구는 배제하고 객관적 팩트와 실무적 시사점만 간결히 제공하세요.",
+            ...(isFastMode ? {} : { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }),
             responseMimeType: "application/json",
             responseSchema: {
               type: Type.OBJECT,
@@ -1457,7 +1502,7 @@ ${researchBrief}
             },
           },
         },
-        { allowLiteFallback: true }
+        { allowLiteFallback: true, timeoutMs: isFastMode ? 15000 : 20000 }
       );
 
       const parsed = parseModelJson<Record<string, unknown>>(structuredResponse.text);
@@ -1468,6 +1513,10 @@ ${researchBrief}
         collectedArticles,
         groundingSources,
         scheduledAt: `${targetDate}T08:30:00+09:00`,
+        elapsedMs: Date.now() - pipelineStartedAt,
+        speedMode: isFastMode ? "fast" : "quality",
+        modelUsed: targetModel,
+        rssCacheHit,
       });
     } catch (error) {
       console.error("Pipeline 1 generation failed:", error);
