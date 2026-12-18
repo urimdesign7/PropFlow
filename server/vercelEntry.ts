@@ -4,6 +4,10 @@ import { createApiApp } from "./app.ts";
 
 const app = createApiApp();
 
+export const config = {
+  maxDuration: 60,
+};
+
 export default function handler(req: IncomingMessage, res: ServerResponse) {
   if (req.url) {
     const parsed = new URL(req.url, "http://localhost");
