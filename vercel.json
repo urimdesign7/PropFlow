@@ -5,14 +5,14 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "/api?__vercel_path=/api/$1"
+      "destination": "/api/index.js?__vercel_path=/api/$1"
     },
     {
       "source": "/auth/(.*)",
-      "destination": "/api?__vercel_path=/auth/$1"
+      "destination": "/api/index.js?__vercel_path=/auth/$1"
     },
     {
-      "source": "/((?!api/|auth/|assets/|src/assets/).*)",
+      "source": "/((?!api(?:/|$)|auth(?:/|$)|assets/|src/assets/).*)",
       "destination": "/index.html"
     }
   ]
