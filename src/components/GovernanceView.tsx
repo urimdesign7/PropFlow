@@ -4,7 +4,11 @@ import { API_KEY_SPECS, ERROR_HANDLING_CASES } from "../data/architectureData";
 
 type PipelineFilter = "전체" | "공통" | "파이프라인 1" | "파이프라인 2";
 
-export function GovernanceView() {
+interface GovernanceViewProps {
+  embedded?: boolean;
+}
+
+export function GovernanceView({ embedded = false }: GovernanceViewProps) {
   const [filter, setFilter] = useState<PipelineFilter>("전체");
   const [query, setQuery] = useState("");
 
@@ -22,18 +26,29 @@ export function GovernanceView() {
   return (
     <div className="space-y-8">
       {/* Header */}
-      <div className="border-b border-slate-200 pb-6 space-y-1.5">
-        <p className="text-xs font-medium text-slate-500">
-          운영 보안 명세 · 외부 API 키 목록 · 예외 처리 및 HITL 승인 거버넌스
-        </p>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-          단계별 API 키 목록 &amp; 예외·승인 정책
-        </h1>
-        <p className="text-sm text-slate-600 max-w-2xl leading-relaxed">
-          두 자동화 파이프라인을 자체 서버(FastAPI/Docker) 또는 n8n에 배포할 때 발급해야 하는 모든 API 키,
-          인증 방식, 쿼터 제한, 그리고 주소 오입력 및 승인 미응답 예외 처리 규칙을 정리했습니다.
-        </p>
-      </div>
+      {embedded ? (
+        <div className="space-y-1">
+          <h2 className="text-base font-bold text-slate-900">
+            단계별 API 키 명세 &amp; 예외·승인 정책
+          </h2>
+          <p className="text-xs text-slate-600 max-w-2xl leading-relaxed">
+            자체 서버 또는 n8n 배포 시 필요한 API 환경변수 목록, 주소 오입력 재요청 규칙, 그리고 HITL 승인 상태 머신 규격입니다.
+          </p>
+        </div>
+      ) : (
+        <div className="border-b border-slate-200 pb-6 space-y-1.5">
+          <p className="text-xs font-medium text-slate-500">
+            운영 보안 명세 · 외부 API 키 목록 · 예외 처리 및 HITL 승인 거버넌스
+          </p>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+            단계별 API 키 목록 &amp; 예외·승인 정책
+          </h1>
+          <p className="text-sm text-slate-600 max-w-2xl leading-relaxed">
+            두 자동화 파이프라인을 자체 서버(FastAPI/Docker) 또는 n8n에 배포할 때 발급해야 하는 모든 API 키,
+            인증 방식, 쿼터 제한, 그리고 주소 오입력 및 승인 미응답 예외 처리 규칙을 정리했습니다.
+          </p>
+        </div>
+      )}
 
       {/* Section 1: API Key Specification Matrix */}
       <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">

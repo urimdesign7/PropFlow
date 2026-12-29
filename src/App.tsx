@@ -1,74 +1,80 @@
 import { useEffect, useState } from "react";
 import {
-  Code2,
   Film,
-  KeyRound,
-  Layers,
   Menu,
   Newspaper,
+  ShieldCheck,
   X,
 } from "lucide-react";
-import { ArchitectureView } from "./components/ArchitectureView";
 import { Pipeline1Simulator } from "./components/Pipeline1Simulator";
 import { Pipeline2Simulator } from "./components/Pipeline2Simulator";
-import { CodeExplorerView } from "./components/CodeExplorerView";
-import { GovernanceView } from "./components/GovernanceView";
+import {
+  AdminConsoleView,
+  type AdminAuditEntry,
+  type AdminTabId,
+} from "./components/AdminConsoleView";
 import type { PipelineId } from "./data/architectureData";
 
-type SectionId = "architecture" | "pipeline1" | "pipeline2" | "code" | "governance";
+type SectionId = "pipeline1" | "pipeline2" | "admin";
 
-interface AuditEntry {
-  id: string;
-  pipeline: string;
-  title: string;
-  decision: string;
-  timestamp: string;
-}
-
-const NAV_ITEMS: Array<{
-  id: SectionId;
+const WORKSPACE_NAV_ITEMS: Array<{
+  id: Exclude<SectionId, "admin">;
   label: string;
   breadcrumb: string;
-  Icon: typeof Layers;
+  Icon: typeof Newspaper;
 }> = [
   {
-    id: "architecture",
-    label: "아키텍처 블루프린트",
-    breadcrumb: "아키텍처 블루프린트",
-    Icon: Layers,
-  },
-  {
     id: "pipeline1",
-    label: "파이프라인 1 · 뉴스 블로그",
-    breadcrumb: "시뮬레이터 / 일일 뉴스 블로그",
+    label: "뉴스 블로그",
+    breadcrumb: "뉴스 블로그",
     Icon: Newspaper,
   },
   {
     id: "pipeline2",
-    label: "파이프라인 2 · 매물 쇼츠",
-    breadcrumb: "시뮬레이터 / 매물 쇼츠 & SNS",
+    label: "매물 쇼츠",
+    breadcrumb: "매물 쇼츠",
     Icon: Film,
-  },
-  {
-    id: "code",
-    label: "Python · n8n 실행 코드",
-    breadcrumb: "실행 코드 패키지 (FastAPI · n8n)",
-    Icon: Code2,
-  },
-  {
-    id: "governance",
-    label: "API 키 · 예외 · 승인 정책",
-    breadcrumb: "운영 거버넌스 / API 키 & 예외 처리",
-    Icon: KeyRound,
   },
 ];
 
+const ADMIN_TAB_LABELS: Record<AdminTabId, string> = {
+  architecture: "아키텍처 블루프린트",
+  code: "Python · n8n 실행 코드",
+  governance: "API 키 · 예외 · 승인 정책",
+};
+
 const AUDIT_STORAGE_KEY = "propflow_hitl_audit_v1";
 
+function readInitialRoute(): { section: SectionId; adminTab: AdminTabId } {
+  if (typeof window === "undefined") {
+    return { section: "pipeline1", adminTab: "architecture" };
+  }
+  const path = window.location.pathname.toLowerCase();
+  const hash = window.location.hash.toLowerCase();
+  const params = new URLSearchParams(window.location.search);
+  const tabParam = params.get("tab");
+
+  const resolvedTab: AdminTabId =
+    tabParam === "code" || tabParam === "governance" || tabParam === "architecture"
+      ? tabParam
+      : hash.includes("code")
+      ? "code"
+      : hash.includes("governance")
+      ? "governance"
+      : "architecture";
+
+  if (path === "/admin" || path.startsWith("/admin/") || hash.startsWith("#/admin")) {
+    return { section: "admin", adminTab: resolvedTab };
+  }
+  return { section: "pipeline1", adminTab: "architecture" };
+}
+
 export default function App() {
-  const [activeSection, setActiveSection] = useState<SectionId>("architecture");
+  const initial = readInitialRoute();
+  const [activeSection, setActiveSection] = useState<SectionId>(initial.section);
+  const [adminTab, setAdminTab] = useState<AdminTabId>(initial.adminTab);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [auditLog, setAuditLog] = useState<AuditEntry[]>(() => {
+  const [auditLog, setAuditLog] = useState<AdminAuditEntry[]>(() => {
     try {
       const raw = localStorage.getItem(AUDIT_STORAGE_KEY);
       return raw ? JSON.parse(raw) : [];
@@ -85,22 +91,61 @@ export default function App() {
     }
   }, [auditLog]);
 
-  const handleRecordAudit = (entry: Omit<AuditEntry, "id">) => {
+  useEffect(() => {
+    const handlePopState = () => {
+      const next = readInitialRoute();
+      setActiveSection(next.section);
+      setAdminTab(next.adminTab);
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  const syncUrl = (nextSection: SectionId, nextAdminTab: AdminTabId) => {
+    try {
+      if (nextSection === "admin") {
+        const target =
+          nextAdminTab === "architecture" ? "/admin" : `/admin?tab=${nextAdminTab}`;
+        if (window.location.pathname + window.location.search !== target) {
+          window.history.pushState(null, "", target);
+        }
+      } else if (window.location.pathname !== "/") {
+        window.history.pushState(null, "", "/");
+      }
+    } catch {
+      // Ignore history errors in restricted frames
+    }
+  };
+
+  const handleRecordAudit = (entry: Omit<AdminAuditEntry, "id">) => {
     setAuditLog((prev) => [{ ...entry, id: `audit-${Date.now()}` }, ...prev].slice(0, 8));
   };
 
-  const handleJumpToSimulator = (pipeline: PipelineId) => {
-    setActiveSection(pipeline === "pipeline1" ? "pipeline1" : "pipeline2");
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  };
-
-  const currentNav = NAV_ITEMS.find((i) => i.id === activeSection) ?? NAV_ITEMS[0];
-
-  const handleSelectNav = (id: SectionId) => {
+  const handleSelectNav = (id: SectionId, nextTab: AdminTabId = adminTab) => {
     setActiveSection(id);
+    if (id === "admin") {
+      setAdminTab(nextTab);
+    }
     setMobileMenuOpen(false);
+    syncUrl(id, nextTab);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
+
+  const handleAdminTabChange = (tab: AdminTabId) => {
+    setAdminTab(tab);
+    syncUrl("admin", tab);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleJumpToSimulator = (pipeline: PipelineId) => {
+    handleSelectNav(pipeline === "pipeline1" ? "pipeline1" : "pipeline2");
+  };
+
+  const breadcrumbText =
+    activeSection === "admin"
+      ? `관리자 페이지 / ${ADMIN_TAB_LABELS[adminTab]}`
+      : WORKSPACE_NAV_ITEMS.find((i) => i.id === activeSection)?.breadcrumb ??
+        WORKSPACE_NAV_ITEMS[0].breadcrumb;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
@@ -109,7 +154,7 @@ export default function App() {
         <div className="h-14 px-5 flex items-center border-b border-slate-200">
           <button
             type="button"
-            onClick={() => handleSelectNav("architecture")}
+            onClick={() => handleSelectNav("pipeline1")}
             className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap cursor-pointer"
           >
             PropFlow Studio
@@ -117,7 +162,7 @@ export default function App() {
         </div>
 
         <nav className="flex-1 p-3 space-y-1 overflow-y-auto" aria-label="주 메뉴">
-          {NAV_ITEMS.map(({ id, label, Icon }) => {
+          {WORKSPACE_NAV_ITEMS.map(({ id, label, Icon }) => {
             const active = activeSection === id;
             return (
               <button
@@ -195,7 +240,7 @@ export default function App() {
               </button>
             </div>
             <nav className="p-3 space-y-1">
-              {NAV_ITEMS.map(({ id, label, Icon }) => {
+              {WORKSPACE_NAV_ITEMS.map(({ id, label, Icon }) => {
                 const active = activeSection === id;
                 return (
                   <button
@@ -220,7 +265,7 @@ export default function App() {
 
       {/* Main Content Viewport */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Contextual Top Bar (Breadcrumb + Single Primary Action) */}
+        {/* Contextual Top Bar */}
         <header className="h-14 bg-white border-b border-slate-200 px-4 sm:px-8 flex items-center justify-between gap-4 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -235,35 +280,46 @@ export default function App() {
               <span className="hidden sm:inline whitespace-nowrap">PropFlow Studio</span>
               <span className="hidden sm:inline text-slate-300" aria-hidden="true">/</span>
               <span className="font-semibold text-slate-900 truncate">
-                {currentNav.breadcrumb}
+                {breadcrumbText}
               </span>
             </div>
           </div>
 
           <button
             type="button"
-            onClick={() => handleSelectNav(activeSection === "code" ? "pipeline2" : "code")}
-            className="px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() =>
+              handleSelectNav(activeSection === "admin" ? "pipeline1" : "admin")
+            }
+            aria-label={activeSection === "admin" ? "시뮬레이터로 돌아가기" : "관리자 페이지"}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            {activeSection === "code" ? "쇼츠 시뮬레이터 열기" : "FastAPI · n8n 코드 보기"}
+            {activeSection === "admin" ? (
+              <span>시뮬레이터로 돌아가기</span>
+            ) : (
+              <>
+                <ShieldCheck className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                <span>관리자</span>
+              </>
+            )}
           </button>
         </header>
 
         <main className="flex-1 px-4 sm:px-8 py-7 max-w-[1280px] w-full mx-auto">
-          {activeSection === "architecture" && (
-            <ArchitectureView
-              onJumpToSimulator={handleJumpToSimulator}
-              onJumpToCode={() => handleSelectNav("code")}
-            />
-          )}
           {activeSection === "pipeline1" && (
             <Pipeline1Simulator onRecordAudit={handleRecordAudit} />
           )}
           {activeSection === "pipeline2" && (
             <Pipeline2Simulator onRecordAudit={handleRecordAudit} />
           )}
-          {activeSection === "code" && <CodeExplorerView />}
-          {activeSection === "governance" && <GovernanceView />}
+          {activeSection === "admin" && (
+            <AdminConsoleView
+              activeTab={adminTab}
+              onTabChange={handleAdminTabChange}
+              onJumpToSimulator={handleJumpToSimulator}
+              auditLog={auditLog}
+              onClearAudit={() => setAuditLog([])}
+            />
+          )}
         </main>
       </div>
     </div>

@@ -6,7 +6,11 @@ import { N8N_WORKFLOW_FILES } from "../data/n8nWorkflows";
 
 type StackFilter = "python" | "n8n";
 
-export function CodeExplorerView() {
+interface CodeExplorerViewProps {
+  embedded?: boolean;
+}
+
+export function CodeExplorerView({ embedded = false }: CodeExplorerViewProps) {
   const [stack, setStack] = useState<StackFilter>("python");
   const files: CodeFileEntry[] = stack === "python" ? PYTHON_FASTAPI_FILES : N8N_WORKFLOW_FILES;
   const [selectedPath, setSelectedPath] = useState<string>(PYTHON_FASTAPI_FILES[0].path);
@@ -72,19 +76,34 @@ export function CodeExplorerView() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between border-b border-slate-200 pb-6">
-        <div className="space-y-1.5">
-          <p className="text-xs font-medium text-slate-500">
-            프로덕션 실행 코드 패키지 · FastAPI {PYTHON_FASTAPI_FILES.length}개 파일 + n8n JSON {N8N_WORKFLOW_FILES.length}개 파일
-          </p>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Python(FastAPI) &amp; n8n 실행 코드
-          </h1>
-          <p className="text-sm text-slate-600 max-w-2xl leading-relaxed">
-            Gemini Google Search 실시간 뉴스 수집, 국토부 건축물대장·실거래가 매핑, 주소 오입력 재요청,
-            자체 FFmpeg 렌더링, HITL 승인 콜백 및 로컬 아카이브·Telegram·Instagram·YouTube 배포 코드를 즉시 복사하거나 ZIP으로 내려받을 수 있습니다.
-          </p>
-        </div>
+      <div
+        className={`flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between ${
+          embedded ? "pb-2" : "border-b border-slate-200 pb-6"
+        }`}
+      >
+        {embedded ? (
+          <div className="space-y-1">
+            <h2 className="text-base font-bold text-slate-900">
+              Python(FastAPI) &amp; n8n 실행 코드 패키지
+            </h2>
+            <p className="text-xs text-slate-600 max-w-2xl leading-relaxed">
+              FastAPI {PYTHON_FASTAPI_FILES.length}개 파일과 n8n 워크플로우 JSON {N8N_WORKFLOW_FILES.length}개 파일을 즉시 복사하거나 ZIP으로 내려받을 수 있습니다.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            <p className="text-xs font-medium text-slate-500">
+              프로덕션 실행 코드 패키지 · FastAPI {PYTHON_FASTAPI_FILES.length}개 파일 + n8n JSON {N8N_WORKFLOW_FILES.length}개 파일
+            </p>
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+              Python(FastAPI) &amp; n8n 실행 코드
+            </h1>
+            <p className="text-sm text-slate-600 max-w-2xl leading-relaxed">
+              Gemini Google Search 실시간 뉴스 수집, 국토부 건축물대장·실거래가 매핑, 주소 오입력 재요청,
+              자체 FFmpeg 렌더링, HITL 승인 콜백 및 로컬 아카이브·Telegram·Instagram·YouTube 배포 코드를 즉시 복사하거나 ZIP으로 내려받을 수 있습니다.
+            </p>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-3 shrink-0">
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">

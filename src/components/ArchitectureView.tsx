@@ -21,6 +21,7 @@ import {
 interface ArchitectureViewProps {
   onJumpToSimulator: (pipeline: PipelineId) => void;
   onJumpToCode: () => void;
+  embedded?: boolean;
 }
 
 const CATEGORY_META: Record<
@@ -54,6 +55,7 @@ const VPS_TIERS: Record<VpsTier, { label: string; spec: string; monthlyKrw: numb
 export function ArchitectureView({
   onJumpToSimulator,
   onJumpToCode,
+  embedded = false,
 }: ArchitectureViewProps) {
   const [activePipeline, setActivePipeline] = useState<PipelineId>("pipeline1");
   const nodes = activePipeline === "pipeline1" ? PIPELINE_1_NODES : PIPELINE_2_NODES;
@@ -83,19 +85,34 @@ export function ArchitectureView({
   return (
     <div className="space-y-8">
       {/* Header & Pipeline Switcher */}
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between border-b border-slate-200 pb-6">
-        <div className="space-y-1.5">
-          <p className="text-xs font-medium text-slate-500">
-            저비용 자체 구축형 아키텍처 · 단일 VPS (FastAPI + FFmpeg) · Google 뉴스 RSS 무료 1차 수집 → Gemini 그라운딩 폴백
-          </p>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            저비용 자체 구축형 자동화 블루프린트
-          </h1>
-          <p className="text-sm text-slate-600 max-w-2xl leading-relaxed">
-            유료 영상 렌더링 API(Creatomate)·n8n Cloud 구독을 제거하고,
-            단일 VPS 컨테이너 내 Python(FastAPI) + FFmpeg와 API 키 불필요 무료 Google 뉴스 RSS(실패 시 Gemini Search 자동 전환)·공공·SNS API 조합으로 초경량 운영이 가능하도록 설계했습니다.
-          </p>
-        </div>
+      <div
+        className={`flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between ${
+          embedded ? "pb-2" : "border-b border-slate-200 pb-6"
+        }`}
+      >
+        {embedded ? (
+          <div className="space-y-1">
+            <h2 className="text-base font-bold text-slate-900">
+              저비용 자체 구축형 자동화 블루프린트
+            </h2>
+            <p className="text-xs text-slate-600 max-w-2xl leading-relaxed">
+              단일 VPS(FastAPI + FFmpeg)와 Google 뉴스 RSS 1차 수집(실패 시 Gemini Search 폴백)·공공·SNS API 조합으로 구성된 전체 파이프라인 노드 설계입니다.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            <p className="text-xs font-medium text-slate-500">
+              저비용 자체 구축형 아키텍처 · 단일 VPS (FastAPI + FFmpeg) · Google 뉴스 RSS 무료 1차 수집 → Gemini 그라운딩 폴백
+            </p>
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+              저비용 자체 구축형 자동화 블루프린트
+            </h1>
+            <p className="text-sm text-slate-600 max-w-2xl leading-relaxed">
+              유료 영상 렌더링 API(Creatomate)·n8n Cloud 구독을 제거하고,
+              단일 VPS 컨테이너 내 Python(FastAPI) + FFmpeg와 API 키 불필요 무료 Google 뉴스 RSS(실패 시 Gemini Search 자동 전환)·공공·SNS API 조합으로 초경량 운영이 가능하도록 설계했습니다.
+            </p>
+          </div>
+        )}
 
         <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start lg:self-auto shrink-0">
           <button
