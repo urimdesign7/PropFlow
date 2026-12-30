@@ -1543,6 +1543,971 @@ ${researchBrief}
     }
   });
 
+  const GEOHASH_BASE32 = "0123456789bcdefghjkmnpqrstuvwxyz";
+  function encodeGeohash(lat: number, lng: number, precision = 5): string {
+    let latMin = -90;
+    let latMax = 90;
+    let lngMin = -180;
+    let lngMax = 180;
+    let isEven = true;
+    let bit = 0;
+    let ch = 0;
+    let hash = "";
+    while (hash.length < precision) {
+      if (isEven) {
+        const mid = (lngMin + lngMax) / 2;
+        if (lng >= mid) {
+          ch = (ch << 1) | 1;
+          lngMin = mid;
+        } else {
+          ch = ch << 1;
+          lngMax = mid;
+        }
+      } else {
+        const mid = (latMin + latMax) / 2;
+        if (lat >= mid) {
+          ch = (ch << 1) | 1;
+          latMin = mid;
+        } else {
+          ch = ch << 1;
+          latMax = mid;
+        }
+      }
+      isEven = !isEven;
+      bit += 1;
+      if (bit === 5) {
+        hash += GEOHASH_BASE32[ch];
+        bit = 0;
+        ch = 0;
+      }
+    }
+    return hash;
+  }
+
+  function distanceMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+    const toRad = (deg: number) => (deg * Math.PI) / 180;
+    const R = 6371000;
+    const dLat = toRad(lat2 - lat1);
+    const dLng = toRad(lng2 - lng1);
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(toRad(lat1)) *
+        Math.cos(toRad(lat2)) *
+        Math.sin(dLng / 2) *
+        Math.sin(dLng / 2);
+    return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+  }
+
+  function normalizeZigbangImageUrl(url?: string | null): string {
+    const trimmed = String(url ?? "").trim();
+    if (!trimmed) return "";
+    if (trimmed.includes("ic.zigbang.com") && !trimmed.includes("?")) {
+      return `${trimmed}?w=800&h=600&q=70&a=1`;
+    }
+    return trimmed;
+  }
+
+  function matchesAreaBand(exclusiveM2: number, areaBand: string): boolean {
+    if (!areaBand || areaBand === "전체") return true;
+    if (!Number.isFinite(exclusiveM2) || exclusiveM2 <= 0) return false;
+    if (areaBand === "10") return exclusiveM2 < 50;
+    if (areaBand === "20") return exclusiveM2 >= 50 && exclusiveM2 < 70;
+    if (areaBand === "30") return exclusiveM2 >= 70 && exclusiveM2 < 90;
+    if (areaBand === "40") return exclusiveM2 >= 90 && exclusiveM2 < 115;
+    if (areaBand === "50") return exclusiveM2 >= 115;
+    return true;
+  }
+
+  function matchesRoomFilter(rooms: number | null, roomsFilter: string): boolean {
+    if (!roomsFilter || roomsFilter === "전체") return true;
+    if (rooms === null || !Number.isFinite(rooms)) return true;
+    if (roomsFilter === "1") return rooms === 1;
+    if (roomsFilter === "2") return rooms === 2;
+    if (roomsFilter === "3") return rooms === 3;
+    if (roomsFilter === "4+") return rooms >= 4;
+    return true;
+  }
+
+  function buildNaverLandSearchUrl(params: {
+    keyword: string;
+    propertyType: string;
+    tradeType: string;
+    lat?: number;
+    lng?: number;
+  }): { desktopUrl: string; mobileUrl: string } {
+    const rletMap: Record<string, string> = {
+      전체: "APT:OPST:VL:DDDGG:OR:SG",
+      아파트: "APT",
+      오피스텔: "OPST",
+      "빌라·연립": "VL",
+      "원룸·투룸": "OR",
+      "단독·다가구": "DDDGG",
+      "상가·업무": "SG",
+    };
+    const tradMap: Record<string, string> = {
+      전체: "A1:B1:B2",
+      매매: "A1",
+      전세: "B1",
+      월세: "B2",
+    };
+    const rlet = rletMap[params.propertyType] || "APT:OPST:VL";
+    const trad = tradMap[params.tradeType] || "A1:B1:B2";
+    const mobileUrl = `https://m.land.naver.com/search/result/${encodeURIComponent(
+      params.keyword || "서울 아파트"
+    )}`;
+    if (typeof params.lat === "number" && typeof params.lng === "number") {
+      const desktopUrl = `https://new.land.naver.com/complexes?ms=${params.lat},${params.lng},16&a=${rlet}&b=${trad}&e=RETAIL`;
+      return { desktopUrl, mobileUrl };
+    }
+    return { desktopUrl: mobileUrl, mobileUrl };
+  }
+
+  // Property Search (Naver Real Estate Grounding + Real-time Complex/Photo/Listing/Station Lookup)
+  app.post("/api/property/search", async (req, res) => {
+    const startedAt = Date.now();
+    try {
+      const body = req.body ?? {};
+      const region = String(body.region ?? "").trim();
+      const propertyType = String(body.propertyType ?? "전체").trim() || "전체";
+      const tradeType = String(body.tradeType ?? "전체").trim() || "전체";
+      const minPriceEok =
+        body.minPriceEok !== null && body.minPriceEok !== undefined && body.minPriceEok !== ""
+          ? Number(body.minPriceEok)
+          : null;
+      const maxPriceEok =
+        body.maxPriceEok !== null && body.maxPriceEok !== undefined && body.maxPriceEok !== ""
+          ? Number(body.maxPriceEok)
+          : null;
+      const areaBand = String(body.areaBand ?? "전체").trim() || "전체";
+      const roomsFilter = String(body.rooms ?? "전체").trim() || "전체";
+      const conditions: string[] = Array.isArray(body.conditions)
+        ? body.conditions.map((c: unknown) => String(c ?? "").trim()).filter(Boolean)
+        : [];
+      const complexName = String(body.complexName ?? "").trim();
+      const station = String(body.station ?? "").trim();
+      const stationWalkMinutes =
+        body.stationWalkMinutes !== null &&
+        body.stationWalkMinutes !== undefined &&
+        body.stationWalkMinutes !== ""
+          ? Number(body.stationWalkMinutes)
+          : null;
+
+      if (!region && !complexName && !station) {
+        res.status(400).json({
+          error: "지역, 단지명 또는 역세권(지하철역) 중 최소 1개 이상 입력해 주세요.",
+        });
+        return;
+      }
+
+      const zbHeaders = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        Accept: "application/json",
+      };
+
+      const minPriceManwon =
+        minPriceEok !== null && Number.isFinite(minPriceEok) && minPriceEok >= 0
+          ? minPriceEok * 10000
+          : null;
+      const maxPriceManwon =
+        maxPriceEok !== null && Number.isFinite(maxPriceEok) && maxPriceEok > 0
+          ? maxPriceEok * 10000
+          : null;
+
+      type ZbSearchRaw = {
+        id: number;
+        type: string;
+        name: string;
+        hint?: string;
+        description?: string;
+        lat?: number;
+        lng?: number;
+        _source?: {
+          local1?: string;
+          local2?: string;
+          local3?: string;
+          address2?: string;
+          사용승인일?: string;
+          household?: number;
+        };
+      };
+
+      const fetchZbSearch = async (q: string): Promise<ZbSearchRaw[]> => {
+        if (!q.trim()) return [];
+        try {
+          const resp = await fetch(
+            `https://apis.zigbang.com/v2/search?leaseYn=N&q=${encodeURIComponent(q.trim())}`,
+            { headers: zbHeaders, signal: AbortSignal.timeout(3500) }
+          );
+          if (!resp.ok) return [];
+          const json = (await resp.json()) as { items?: ZbSearchRaw[] };
+          return Array.isArray(json.items) ? json.items : [];
+        } catch {
+          return [];
+        }
+      };
+
+      const combinedQuery = [region, complexName].filter(Boolean).join(" ").trim();
+      const stationQuery = station
+        ? station.endsWith("역")
+          ? station
+          : `${station}역`
+        : "";
+
+      // Run Zigbang spatial resolution and Naver Real Estate Google Search Grounding in parallel
+      const [stationItems, mainSearchItems, complexOnlyItems, regionOnlyItems] =
+        await Promise.all([
+          stationQuery ? fetchZbSearch(stationQuery) : Promise.resolve([]),
+          combinedQuery ? fetchZbSearch(combinedQuery) : Promise.resolve([]),
+          complexName && region ? fetchZbSearch(complexName) : Promise.resolve([]),
+          region && complexName ? fetchZbSearch(region) : Promise.resolve([]),
+        ]);
+
+      const resolvedStation =
+        stationItems.find((i) => i.type === "subway" && i.lat && i.lng) ??
+        mainSearchItems.find((i) => i.type === "subway" && i.lat && i.lng) ??
+        null;
+
+      const resolvedAddress =
+        mainSearchItems.find((i) => i.type === "address" && i.lat && i.lng) ??
+        regionOnlyItems.find((i) => i.type === "address" && i.lat && i.lng) ??
+        null;
+
+      const directApts = [...mainSearchItems, ...complexOnlyItems].filter(
+        (i) => i.type === "apartment" && i.id
+      );
+
+      const centerLat =
+        resolvedStation?.lat ?? directApts[0]?.lat ?? resolvedAddress?.lat ?? undefined;
+      const centerLng =
+        resolvedStation?.lng ?? directApts[0]?.lng ?? resolvedAddress?.lng ?? undefined;
+
+      const naverQueryText = [
+        "네이버 부동산",
+        region,
+        complexName,
+        stationQuery,
+        propertyType !== "전체" ? propertyType : "",
+        tradeType !== "전체" ? tradeType : "",
+        areaBand !== "전체" ? `${areaBand}평대` : "",
+        roomsFilter !== "전체" ? `방${roomsFilter}` : "",
+        conditions.slice(0, 3).join(" "),
+      ]
+        .filter(Boolean)
+        .join(" ");
+
+      const naverUrls = buildNaverLandSearchUrl({
+        keyword: [region, complexName, stationQuery, propertyType !== "전체" ? propertyType : ""]
+          .filter(Boolean)
+          .join(" "),
+        propertyType,
+        tradeType,
+        lat: centerLat,
+        lng: centerLng,
+      });
+
+      // Kick off Naver Real Estate Grounding concurrently with detail fetching
+      const naverGroundingPromise = (async () => {
+        if (!process.env.GEMINI_API_KEY) return null;
+        try {
+          const ai = getAiClient();
+          const priceCond =
+            minPriceEok !== null || maxPriceEok !== null
+              ? `${minPriceEok ?? 0}억 ~ ${maxPriceEok ?? "상한없음"}억`
+              : "전체";
+          const walkCond =
+            stationQuery && stationWalkMinutes
+              ? `${stationQuery} 도보 ${stationWalkMinutes}분 이내`
+              : stationQuery || "제한없음";
+          const groundingPrompt = `
+네이버 부동산(land.naver.com / new.land.naver.com / fin.land.naver.com) 기준으로 아래 조건에 부합하는 실제 대한민국 매물과 단지 시세를 Google 검색으로 찾아 정리하세요.
+
+[검색 조건]
+- 지역: ${region || "미지정"}
+- 단지명: ${complexName || "미지정"}
+- 역세권: ${walkCond}
+- 매물유형: ${propertyType}
+- 거래유형: ${tradeType}
+- 가격대: ${priceCond}
+- 면적대: ${areaBand !== "전체" ? `${areaBand}평대` : "전체"}
+- 방 개수: ${roomsFilter !== "전체" ? `${roomsFilter}개` : "전체"}
+- 매물조건: ${conditions.length > 0 ? conditions.join(", ") : "없음"}
+
+응답 규칙:
+- 검색으로 확인된 실제 단지/매물 3~5건을 간결한 JSON으로 정리하세요.
+- 추측하거나 임의 가격을 지어내지 말고, 확인되지 않은 항목은 빈 문자열("")로 두세요.
+- 반드시 아래 JSON 형식만 출력하세요:
+{
+  "summary": "네이버 부동산 기준 검색 조건 요약 및 시세 흐름 (2~3문장)",
+  "listings": [
+    {
+      "title": "단지명 또는 매물 제목",
+      "propertyType": "아파트/오피스텔/빌라 등",
+      "tradeType": "매매/전세/월세",
+      "priceText": "확인된 호가 또는 실거래가",
+      "areaText": "전용/공급 면적",
+      "locationText": "시/구/동 주소",
+      "stationText": "인근 지하철역 및 도보시간",
+      "highlights": ["조건1", "조건2"]
+    }
+  ]
+}
+`;
+          const groundedResp = await withPromiseTimeout(
+            generateWithRetry(
+              ai,
+              {
+                model: "gemini-3.5-flash-lite",
+                contents: groundingPrompt,
+                config: {
+                  tools: [{ googleSearch: {} }],
+                },
+              },
+              { allowLiteFallback: true, timeoutMs: 12000 }
+            ),
+            13000,
+            "property-search-naver-grounding"
+          );
+
+          const rawObj = extractBalancedJsonObject(groundedResp.text ?? "");
+          const rawChunks =
+            groundedResp.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+          const sources: Array<{ title: string; uri: string }> = [];
+          const seenUris = new Set<string>();
+          for (const chunk of rawChunks) {
+            const web = chunk?.web;
+            if (web?.uri && !seenUris.has(web.uri)) {
+              seenUris.add(web.uri);
+              sources.push({ title: web.title || web.uri, uri: web.uri });
+            }
+          }
+
+          const rawListings = Array.isArray(rawObj?.listings) ? rawObj.listings : [];
+          const listings = rawListings.slice(0, 6).map((item: unknown) => {
+            const obj = (item ?? {}) as Record<string, unknown>;
+            const title = String(obj.title ?? "").trim();
+            const locationText = String(obj.locationText ?? "").trim();
+            return {
+              title: title || "검색 매물",
+              propertyType: String(obj.propertyType ?? propertyType),
+              tradeType: String(obj.tradeType ?? tradeType),
+              priceText: String(obj.priceText ?? "").trim(),
+              areaText: String(obj.areaText ?? "").trim(),
+              locationText,
+              stationText: String(obj.stationText ?? "").trim(),
+              highlights: Array.isArray(obj.highlights)
+                ? obj.highlights.map((h) => String(h ?? "").trim()).filter(Boolean)
+                : [],
+              naverUrl: `https://m.land.naver.com/search/result/${encodeURIComponent(
+                [locationText, title].filter(Boolean).join(" ") || naverQueryText
+              )}`,
+            };
+          });
+
+          return {
+            summary:
+              String(rawObj?.summary ?? "").trim() ||
+              (groundedResp.text ?? "").trim().slice(0, 320),
+            listings,
+            sources: sources.slice(0, 6),
+          };
+        } catch (err) {
+          console.warn("Naver Real Estate grounding skipped:", err);
+          return null;
+        }
+      })();
+
+      // Branch A: Fetch real-time complex list in geohash when searching 아파트 / 전체
+      const wantsAptData = propertyType === "전체" || propertyType === "아파트";
+      interface CandidateDanji {
+        id: number;
+        name: string;
+        lat: number;
+        lng: number;
+        totalHouseholds: number;
+        buildYear: number;
+        realType: string;
+        sido: string;
+        gugun: string;
+        dong: string;
+        image: string;
+        salesMin: number | null;
+        salesMax: number | null;
+        stationMeters: number | null;
+        score: number;
+      }
+
+      const candidateMap = new Map<number, CandidateDanji>();
+
+      if (wantsAptData && centerLat && centerLng) {
+        const gh = encodeGeohash(centerLat, centerLng, 5);
+        try {
+          const onDanjiResp = await fetch(
+            `https://apis.zigbang.com/apt/locals/prices/on-danjis?geohash=${encodeURIComponent(
+              gh
+            )}`,
+            { headers: zbHeaders, signal: AbortSignal.timeout(4000) }
+          );
+          if (onDanjiResp.ok) {
+            const onDanjiJson = (await onDanjiResp.json()) as {
+              filtered?: Array<{
+                id: number;
+                name: string;
+                lat?: number;
+                lng?: number;
+                총세대수?: number;
+                사용승인일?: string;
+                real_type?: string;
+                sido?: string;
+                gugun?: string;
+                dong?: string;
+                image?: string;
+                price?: { sales?: { min?: number | null; max?: number | null } };
+              }>;
+            };
+            for (const d of onDanjiJson.filtered ?? []) {
+              const bYear =
+                typeof d.사용승인일 === "string" && /^\d{4}/.test(d.사용승인일)
+                  ? Number.parseInt(d.사용승인일.slice(0, 4), 10)
+                  : 0;
+              const stationMeters =
+                resolvedStation?.lat &&
+                resolvedStation?.lng &&
+                typeof d.lat === "number" &&
+                typeof d.lng === "number"
+                  ? distanceMeters(resolvedStation.lat, resolvedStation.lng, d.lat, d.lng)
+                  : null;
+              candidateMap.set(d.id, {
+                id: d.id,
+                name: d.name,
+                lat: d.lat ?? centerLat,
+                lng: d.lng ?? centerLng,
+                totalHouseholds: Number(d.총세대수 ?? 0),
+                buildYear: bYear,
+                realType: d.real_type || "아파트",
+                sido: d.sido || "",
+                gugun: d.gugun || "",
+                dong: d.dong || "",
+                image: normalizeZigbangImageUrl(d.image),
+                salesMin: d.price?.sales?.min ?? null,
+                salesMax: d.price?.sales?.max ?? null,
+                stationMeters,
+                score: 0,
+              });
+            }
+          }
+        } catch {
+          // Proceed with direct search matches
+        }
+      }
+
+      // Ensure directly matched apartments are always included
+      if (wantsAptData) {
+        for (const apt of directApts.slice(0, 4)) {
+          if (!candidateMap.has(apt.id)) {
+            const bRaw = String(apt._source?.사용승인일 ?? "");
+            const bYear = /^\d{4}/.test(bRaw) ? Number.parseInt(bRaw.slice(0, 4), 10) : 0;
+            const stationMeters =
+              resolvedStation?.lat &&
+              resolvedStation?.lng &&
+              typeof apt.lat === "number" &&
+              typeof apt.lng === "number"
+                ? distanceMeters(resolvedStation.lat, resolvedStation.lng, apt.lat, apt.lng)
+                : null;
+            candidateMap.set(apt.id, {
+              id: apt.id,
+              name: apt.name,
+              lat: apt.lat ?? 0,
+              lng: apt.lng ?? 0,
+              totalHouseholds: Number(apt._source?.household ?? 0),
+              buildYear: bYear,
+              realType: apt.hint || "아파트",
+              sido: apt._source?.local1 || "",
+              gugun: apt._source?.local2 || "",
+              dong: apt._source?.local3 || "",
+              image: "",
+              salesMin: null,
+              salesMax: null,
+              stationMeters,
+              score: 15,
+            });
+          }
+        }
+      }
+
+      const currentYear = new Date().getFullYear();
+      const regionTokens = region
+        .split(/\s+/)
+        .map((t) => t.replace(/(?:특별시|광역시|특별자치시|특별자치도|시)$/g, "").trim())
+        .filter((t) => t.length >= 2);
+      const complexCompact = complexName.replace(/\s+/g, "").toLowerCase();
+
+      const filteredCandidates = Array.from(candidateMap.values())
+        .filter((c) => {
+          if (complexCompact) {
+            const cNameCompact = c.name.replace(/\s+/g, "").toLowerCase();
+            if (
+              !cNameCompact.includes(complexCompact) &&
+              !complexCompact.includes(cNameCompact)
+            ) {
+              return false;
+            }
+          }
+          if (regionTokens.length > 0 && !complexCompact) {
+            const locText = `${c.sido} ${c.gugun} ${c.dong}`;
+            const matchesAnyRegion = regionTokens.some((rt) => locText.includes(rt));
+            if (!matchesAnyRegion) return false;
+          }
+          if (
+            stationWalkMinutes !== null &&
+            Number.isFinite(stationWalkMinutes) &&
+            c.stationMeters !== null
+          ) {
+            const maxMeters = stationWalkMinutes * 75;
+            if (c.stationMeters > maxMeters) return false;
+          }
+          if (conditions.includes("신축") && c.buildYear > 0) {
+            if (currentYear - c.buildYear > 6) return false;
+          }
+          if (conditions.includes("대단지") && c.totalHouseholds > 0) {
+            if (c.totalHouseholds < 800) return false;
+          }
+          if (
+            tradeType === "매매" &&
+            c.salesMin !== null &&
+            c.salesMax !== null
+          ) {
+            if (minPriceManwon !== null && c.salesMax < minPriceManwon) return false;
+            if (maxPriceManwon !== null && c.salesMin > maxPriceManwon) return false;
+          }
+          return true;
+        })
+        .map((c) => {
+          let score = c.score;
+          if (complexCompact) {
+            const cNameCompact = c.name.replace(/\s+/g, "").toLowerCase();
+            if (cNameCompact === complexCompact) score += 40;
+            else if (cNameCompact.includes(complexCompact)) score += 25;
+          }
+          if (c.stationMeters !== null) {
+            score += Math.max(0, 20 - Math.floor(c.stationMeters / 100));
+          }
+          if (c.totalHouseholds >= 1000) score += 8;
+          else if (c.totalHouseholds >= 500) score += 4;
+          if (c.image) score += 3;
+          return { ...c, score };
+        })
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 4);
+
+      const tranParams =
+        tradeType === "매매"
+          ? "tranTypeIn%5B%5D=trade"
+          : tradeType === "전세"
+          ? "tranTypeIn%5B%5D=charter"
+          : tradeType === "월세"
+          ? "tranTypeIn%5B%5D=rental"
+          : "tranTypeIn%5B%5D=trade&tranTypeIn%5B%5D=charter&tranTypeIn%5B%5D=rental";
+
+      const detailResultsPromise = Promise.all(
+        filteredCandidates.map(async (cand) => {
+          const [detailResp, roomTypesResp, catalogResp] = await Promise.all([
+            fetch(`https://apis.zigbang.com/v2/danjis/${cand.id}`, {
+              headers: zbHeaders,
+              signal: AbortSignal.timeout(4000),
+            }).catch(() => null),
+            fetch(`https://apis.zigbang.com/apt/danjis/${cand.id}/room_types`, {
+              headers: zbHeaders,
+              signal: AbortSignal.timeout(4000),
+            }).catch(() => null),
+            fetch(
+              `https://apis.zigbang.com/apt/danjis/${cand.id}/item-catalogs?${tranParams}`,
+              { headers: zbHeaders, signal: AbortSignal.timeout(4000) }
+            ).catch(() => null),
+          ]);
+
+          const detail =
+            detailResp && detailResp.ok
+              ? ((await detailResp.json()) as {
+                  id?: number;
+                  name?: string;
+                  local1?: string;
+                  local2?: string;
+                  local3?: string;
+                  bunji?: string;
+                  roadAddress?: string;
+                  lat?: number;
+                  lng?: number;
+                  시공사?: string;
+                  건설사?: string;
+                  사용승인일?: string;
+                  총세대수?: number;
+                  총동수?: number;
+                  최고층수?: number;
+                  최저층수?: number;
+                  가구당주차대수?: number;
+                  총주차대수?: number;
+                  주차위치?: string;
+                  난방방식?: string;
+                  난방연료?: string;
+                  용적율?: number;
+                  건폐율?: number;
+                  image?: string;
+                  review_score?: number;
+                  review_recent?: string;
+                  vr_hometours_summeries?: Array<{
+                    room_type_id?: number;
+                    room_type_title?: { p?: string; m2?: string };
+                    vr_thumbnail?: string;
+                  }>;
+                })
+              : null;
+
+          const roomTypesJson =
+            roomTypesResp && roomTypesResp.ok
+              ? ((await roomTypesResp.json()) as {
+                  minSalesPrice?: number;
+                  maxSalesPrice?: number;
+                  room_types?: Array<{
+                    id: number;
+                    공급면적?: { m2?: number; p?: number };
+                    전용면적?: { m2?: number; p?: number };
+                    room_type_title?: { m2?: string; p?: string };
+                    방?: number;
+                    욕실?: number;
+                    현관구조?: string;
+                    floor_plan?: string;
+                    manage_cost?: { 관리비?: number };
+                    sales_price?: { min?: number | null; max?: number | null; avg?: number | null };
+                    rent_price?: { min?: number | null; max?: number | null; avg?: number | null };
+                    공시가?: { 공시가격?: number | null };
+                  }>;
+                })
+              : null;
+
+          const catalogJson =
+            catalogResp && catalogResp.ok
+              ? ((await catalogResp.json()) as {
+                  totalCount?: number;
+                  itemCountPerTranType?: { trade?: number; charter?: number; rental?: number };
+                  list?: Array<{
+                    areaHoId?: number;
+                    tranType?: "trade" | "charter" | "rental";
+                    danjiRoomTypeId?: number;
+                    depositMin?: number;
+                    rentMin?: number;
+                    roomTypeTitle?: { m2?: string; p?: string };
+                    sizeM2?: number;
+                    dong?: string;
+                    floor?: string;
+                    itemTitle?: string;
+                    thumbnailUrl?: string;
+                  }>;
+                })
+              : null;
+
+          const rtMap = new Map<
+            number,
+            {
+              rooms: number | null;
+              bathrooms: number | null;
+              entranceType: string;
+              floorPlanUrl: string;
+            }
+          >();
+
+          const formattedRoomTypes = (roomTypesJson?.room_types ?? [])
+            .filter((rt) => Number(rt.전용면적?.m2) > 0)
+            .map((rt) => {
+              const exclM2 = Math.round(Number(rt.전용면적?.m2 ?? 0) * 100) / 100;
+              const exclP =
+                Number(rt.전용면적?.p) > 0
+                  ? Math.round(Number(rt.전용면적?.p) * 10) / 10
+                  : calcExclusivePyeong(exclM2);
+              const supP =
+                Number(rt.공급면적?.p) > 0
+                  ? Math.round(Number(rt.공급면적?.p))
+                  : estimateSupplyPyeongFromM2(exclM2);
+              const rooms = typeof rt.방 === "number" ? rt.방 : null;
+              const bathrooms = typeof rt.욕실 === "number" ? rt.욕실 : null;
+              const entranceType = String(rt.현관구조 || "").trim();
+              const floorPlanUrl = normalizeZigbangImageUrl(rt.floor_plan);
+              rtMap.set(rt.id, { rooms, bathrooms, entranceType, floorPlanUrl });
+
+              const saleManwon = rt.sales_price?.min ?? rt.sales_price?.avg ?? null;
+              const rentManwon = rt.rent_price?.min ?? rt.rent_price?.avg ?? null;
+              const manageManwon = rt.manage_cost?.관리비;
+              const officialWon = rt.공시가?.공시가격;
+
+              return {
+                id: rt.id,
+                title: String(rt.room_type_title?.p || `${supP}평형`),
+                exclusiveAreaM2: exclM2,
+                exclusiveAreaPyeong: exclP,
+                supplyAreaPyeong: supP,
+                rooms,
+                bathrooms,
+                entranceType: entranceType || "-",
+                salePriceText: formatManwonToKorean(saleManwon) || "-",
+                rentPriceText: formatManwonToKorean(rentManwon) || "-",
+                manageCostText:
+                  typeof manageManwon === "number" && manageManwon > 0
+                    ? `월 약 ${manageManwon}만원`
+                    : "-",
+                officialPriceText:
+                  typeof officialWon === "number" && officialWon > 0
+                    ? formatManwonToKorean(Math.round(officialWon / 10000))
+                    : "-",
+                floorPlanUrl,
+              };
+            });
+
+          const totalHouseholds = Number(detail?.총세대수 ?? cand.totalHouseholds ?? 0);
+          const parkingCount = Number(detail?.총주차대수 ?? 0);
+          const perUnitParking = Number(detail?.가구당주차대수 ?? 0);
+          const parkingRatio =
+            perUnitParking > 0
+              ? `${perUnitParking.toFixed(2)}대`
+              : parkingCount > 0 && totalHouseholds > 0
+              ? `${(parkingCount / totalHouseholds).toFixed(2)}대`
+              : "확인 필요";
+
+          // Enforce room/area/parking condition filter at roomType level
+          const filteredRoomTypes = formattedRoomTypes.filter(
+            (rt) =>
+              matchesAreaBand(rt.exclusiveAreaM2, areaBand) &&
+              matchesRoomFilter(rt.rooms, roomsFilter)
+          );
+          if (
+            (areaBand !== "전체" || roomsFilter !== "전체") &&
+            formattedRoomTypes.length > 0 &&
+            filteredRoomTypes.length === 0
+          ) {
+            return null;
+          }
+
+          if (conditions.includes("주차여유") && perUnitParking > 0 && perUnitParking < 1.3) {
+            return null;
+          }
+
+          const rawListings = catalogJson?.list ?? [];
+          const formattedListings = rawListings
+            .map((item, idx) => {
+              const depositManwon = Number(item.depositMin ?? 0);
+              const rentManwon = Number(item.rentMin ?? 0);
+              const tLabel: "매매" | "전세" | "월세" =
+                item.tranType === "charter"
+                  ? "전세"
+                  : item.tranType === "rental"
+                  ? "월세"
+                  : "매매";
+              const rtInfo = item.danjiRoomTypeId ? rtMap.get(item.danjiRoomTypeId) : undefined;
+              const exclM2 = Math.round(Number(item.sizeM2 ?? 0) * 100) / 100;
+              const supplyP = Math.round(
+                Number.parseFloat(String(item.roomTypeTitle?.p ?? "0")) ||
+                  estimateSupplyPyeongFromM2(exclM2)
+              );
+
+              const priceText =
+                tLabel === "월세"
+                  ? `${formatManwonToKorean(depositManwon) || "0만원"} / 월 ${rentManwon.toLocaleString(
+                      "ko-KR"
+                    )}만원`
+                  : formatManwonToKorean(depositManwon) || "가격 문의";
+
+              const title = String(item.itemTitle ?? "").trim();
+              const matchedConds: string[] = [];
+              if (/급매|최저가|특가/.test(title)) matchedConds.push("급매");
+              if (/수리|인테리어|리모델링|신축급/.test(title)) matchedConds.push("올수리");
+              if (/한강|조망|뷰|파크뷰/.test(title)) matchedConds.push("한강·조망권");
+              if (/로열|남향|남동|남서|고층/.test(title) || item.floor === "고")
+                matchedConds.push("남향·로열층");
+              if (/즉시|공실|입주/.test(title)) matchedConds.push("즉시입주");
+
+              return {
+                id: String(item.areaHoId ?? `${cand.id}-${idx}`),
+                tranType: tLabel,
+                priceText,
+                depositManwon,
+                rentManwon,
+                dong: String(item.dong ?? "").trim(),
+                floor: String(item.floor ?? "").trim(),
+                roomTypeTitle: String(item.roomTypeTitle?.p || `${supplyP}평형`),
+                exclusiveAreaM2: exclM2,
+                supplyAreaPyeong: supplyP,
+                rooms: rtInfo?.rooms ?? null,
+                bathrooms: rtInfo?.bathrooms ?? null,
+                title: title || `${cand.name} ${item.roomTypeTitle?.p || ""}`,
+                thumbnailUrl:
+                  normalizeZigbangImageUrl(item.thumbnailUrl) || rtInfo?.floorPlanUrl || "",
+                matchedConditions: matchedConds,
+              };
+            })
+            .filter((l) => {
+              if (!matchesAreaBand(l.exclusiveAreaM2, areaBand)) return false;
+              if (!matchesRoomFilter(l.rooms, roomsFilter)) return false;
+              if (minPriceManwon !== null && l.tranType !== "월세" && l.depositManwon < minPriceManwon)
+                return false;
+              if (maxPriceManwon !== null && l.tranType !== "월세" && l.depositManwon > maxPriceManwon)
+                return false;
+              return true;
+            });
+
+          // Build deduplicated photo gallery (exterior + VR interior + unique floor plans)
+          const photos: Array<{ type: "외관" | "내부 VR" | "평면도"; label: string; url: string }> = [];
+          const seenPhotoUrls = new Set<string>();
+          const pushPhoto = (type: "외관" | "내부 VR" | "평면도", label: string, rawUrl?: string) => {
+            const url = normalizeZigbangImageUrl(rawUrl);
+            if (!url || seenPhotoUrls.has(url)) return;
+            seenPhotoUrls.add(url);
+            photos.push({ type, label, url });
+          };
+
+          pushPhoto("외관", `${detail?.name || cand.name} 단지 전경`, detail?.image || cand.image);
+          for (const vr of (detail?.vr_hometours_summeries ?? []).slice(0, 4)) {
+            pushPhoto(
+              "내부 VR",
+              `${vr.room_type_title?.p || ""} 실내 VR`,
+              vr.vr_thumbnail
+            );
+          }
+          for (const rt of (filteredRoomTypes.length > 0 ? filteredRoomTypes : formattedRoomTypes).slice(0, 4)) {
+            pushPhoto("평면도", `${rt.title} 평면도`, rt.floorPlanUrl);
+          }
+
+          const finalLat = detail?.lat ?? cand.lat;
+          const finalLng = detail?.lng ?? cand.lng;
+          const finalMeters =
+            resolvedStation?.lat && resolvedStation?.lng && finalLat && finalLng
+              ? distanceMeters(resolvedStation.lat, resolvedStation.lng, finalLat, finalLng)
+              : cand.stationMeters;
+
+          const addrText = [
+            detail?.local1 || cand.sido,
+            detail?.local2 || cand.gugun,
+            detail?.local3 || cand.dong,
+            detail?.bunji || "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+
+          const salePrices = formattedRoomTypes
+            .map((r) => r.salePriceText)
+            .filter((t) => t && t !== "-");
+          const rentPrices = formattedRoomTypes
+            .map((r) => r.rentPriceText)
+            .filter((t) => t && t !== "-");
+
+          return {
+            id: String(cand.id),
+            complexName: detail?.name || cand.name,
+            propertyType: cand.realType || "아파트",
+            address: addrText,
+            roadAddress: detail?.roadAddress || "",
+            lat: finalLat,
+            lng: finalLng,
+            stationDistance:
+              resolvedStation && finalMeters !== null
+                ? {
+                    stationName: resolvedStation.name,
+                    line: resolvedStation.hint || "",
+                    meters: finalMeters,
+                    walkMinutes: Math.max(1, Math.round(finalMeters / 67)),
+                  }
+                : null,
+            buildYear: cand.buildYear,
+            totalHouseholds,
+            totalDong: Number(detail?.총동수 ?? 0),
+            floorRange:
+              detail?.최고층수 && detail?.최저층수
+                ? `${detail.최저층수}층 ~ 최고 ${detail.최고층수}층`
+                : detail?.최고층수
+                ? `최고 ${detail.최고층수}층`
+                : "-",
+            parkingCount,
+            parkingRatio,
+            parkingLocation: detail?.주차위치 || "-",
+            heatingType: detail?.난방방식 || "-",
+            heatingFuel: detail?.난방연료 || "-",
+            constructorName: detail?.건설사 || detail?.시공사 || "-",
+            floorAreaRatio: typeof detail?.용적율 === "number" ? detail.용적율 : null,
+            buildingCoverageRatio: typeof detail?.건폐율 === "number" ? detail.건폐율 : null,
+            reviewScore:
+              typeof detail?.review_score === "number"
+                ? Math.round(detail.review_score * 10) / 10
+                : null,
+            reviewSummary: detail?.review_recent
+              ? String(detail.review_recent).trim().slice(0, 260)
+              : null,
+            priceSummary: {
+              tradeRange:
+                formatManwonToKorean(roomTypesJson?.minSalesPrice) &&
+                formatManwonToKorean(roomTypesJson?.maxSalesPrice)
+                  ? `${formatManwonToKorean(roomTypesJson?.minSalesPrice)} ~ ${formatManwonToKorean(
+                      roomTypesJson?.maxSalesPrice
+                    )}`
+                  : salePrices[0] || "시세 확인 필요",
+              rentSample: rentPrices[0] || "-",
+              listingCount: catalogJson?.totalCount ?? formattedListings.length,
+              itemCountPerTranType: catalogJson?.itemCountPerTranType ?? {},
+            },
+            photos,
+            roomTypes:
+              filteredRoomTypes.length > 0
+                ? filteredRoomTypes
+                : formattedRoomTypes.slice(0, 8),
+            listings: formattedListings.slice(0, 12),
+            naverUrl: `https://m.land.naver.com/search/result/${encodeURIComponent(
+              detail?.name || cand.name
+            )}`,
+            zigbangUrl: `https://www.zigbang.com/home/apt/danjis/${cand.id}`,
+          };
+        })
+      );
+
+      const [naverGrounded, detailedComplexes] = await Promise.all([
+        naverGroundingPromise,
+        detailResultsPromise,
+      ]);
+
+      const validResults = detailedComplexes.filter(
+        (item): item is NonNullable<typeof item> => item !== null
+      );
+
+      res.json({
+        querySummary: [
+          region || null,
+          complexName || null,
+          stationQuery ? `${stationQuery}${stationWalkMinutes ? ` 도보 ${stationWalkMinutes}분` : ""}` : null,
+          propertyType !== "전체" ? propertyType : null,
+          tradeType !== "전체" ? tradeType : null,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        naverSearchUrl: naverUrls.desktopUrl,
+        naverMobileSearchUrl: naverUrls.mobileUrl,
+        stationResolved: resolvedStation
+          ? {
+              name: resolvedStation.name,
+              line: resolvedStation.hint || "",
+              lat: resolvedStation.lat,
+              lng: resolvedStation.lng,
+            }
+          : null,
+        results: validResults,
+        naverGrounded,
+        elapsedMs: Date.now() - startedAt,
+      });
+    } catch (error) {
+      console.error("Property search failed:", error);
+      res.status(500).json({
+        error:
+          error instanceof Error
+            ? error.message
+            : "매물 검색 처리 중 오류가 발생했습니다.",
+      });
+    }
+  });
+
   // Pipeline 2: Address validation & live Korean apartment/room-type price lookup
   app.post("/api/pipeline2/validate-address", async (req, res) => {
     const rawAddress = String(req.body?.address ?? "").trim();

@@ -3,11 +3,16 @@ import {
   Film,
   Menu,
   Newspaper,
+  Search,
   ShieldCheck,
   X,
 } from "lucide-react";
 import { Pipeline1Simulator } from "./components/Pipeline1Simulator";
 import { Pipeline2Simulator } from "./components/Pipeline2Simulator";
+import {
+  PropertySearchView,
+  type SelectedPropertyForShorts,
+} from "./components/PropertySearchView";
 import {
   AdminConsoleView,
   type AdminAuditEntry,
@@ -15,7 +20,7 @@ import {
 } from "./components/AdminConsoleView";
 import type { PipelineId } from "./data/architectureData";
 
-type SectionId = "pipeline1" | "pipeline2" | "admin";
+type SectionId = "pipeline1" | "search" | "pipeline2" | "admin";
 
 const WORKSPACE_NAV_ITEMS: Array<{
   id: Exclude<SectionId, "admin">;
@@ -28,6 +33,12 @@ const WORKSPACE_NAV_ITEMS: Array<{
     label: "뉴스 블로그",
     breadcrumb: "뉴스 블로그",
     Icon: Newspaper,
+  },
+  {
+    id: "search",
+    label: "매물 검색",
+    breadcrumb: "매물 검색",
+    Icon: Search,
   },
   {
     id: "pipeline2",
@@ -74,6 +85,8 @@ export default function App() {
   const [activeSection, setActiveSection] = useState<SectionId>(initial.section);
   const [adminTab, setAdminTab] = useState<AdminTabId>(initial.adminTab);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [selectedPropertyForShorts, setSelectedPropertyForShorts] =
+    useState<SelectedPropertyForShorts | null>(null);
   const [auditLog, setAuditLog] = useState<AdminAuditEntry[]>(() => {
     try {
       const raw = localStorage.getItem(AUDIT_STORAGE_KEY);
@@ -139,6 +152,11 @@ export default function App() {
 
   const handleJumpToSimulator = (pipeline: PipelineId) => {
     handleSelectNav(pipeline === "pipeline1" ? "pipeline1" : "pipeline2");
+  };
+
+  const handleSendToShorts = (payload: Omit<SelectedPropertyForShorts, "token">) => {
+    setSelectedPropertyForShorts({ ...payload, token: Date.now() });
+    handleSelectNav("pipeline2");
   };
 
   const breadcrumbText =
@@ -308,8 +326,14 @@ export default function App() {
           {activeSection === "pipeline1" && (
             <Pipeline1Simulator onRecordAudit={handleRecordAudit} />
           )}
+          {activeSection === "search" && (
+            <PropertySearchView onSendToShorts={handleSendToShorts} />
+          )}
           {activeSection === "pipeline2" && (
-            <Pipeline2Simulator onRecordAudit={handleRecordAudit} />
+            <Pipeline2Simulator
+              onRecordAudit={handleRecordAudit}
+              initialPropertyFromSearch={selectedPropertyForShorts}
+            />
           )}
           {activeSection === "admin" && (
             <AdminConsoleView

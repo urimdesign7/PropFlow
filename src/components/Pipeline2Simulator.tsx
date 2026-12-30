@@ -125,6 +125,13 @@ interface Pipeline2SimulatorProps {
     decision: string;
     timestamp: string;
   }) => void;
+  initialPropertyFromSearch?: {
+    address: string;
+    dongHo?: string;
+    askingPrice?: string;
+    highlightNote?: string;
+    token: number;
+  } | null;
 }
 
 type DetailTab = "cuts" | "sns" | "render";
@@ -232,7 +239,10 @@ function parseInstagramLink(raw: string): LinkedSocialAccount | null {
   }
 }
 
-export function Pipeline2Simulator({ onRecordAudit }: Pipeline2SimulatorProps) {
+export function Pipeline2Simulator({
+  onRecordAudit,
+  initialPropertyFromSearch = null,
+}: Pipeline2SimulatorProps) {
   const [addressInput, setAddressInput] = useState(
     "서울특별시 서초구 반포동 18-1 래미안 원베일리"
   );
@@ -497,10 +507,19 @@ export function Pipeline2Simulator({ onRecordAudit }: Pipeline2SimulatorProps) {
     ttsLoading,
   ]);
 
-  const validateAddress = async (overrideAddress?: string) => {
+  const lastSearchTokenRef = useRef<number>(0);
+
+  const validateAddress = async (
+    overrideAddress?: string,
+    overrideDongHo?: string,
+    preservePrice?: string,
+    preserveHighlight?: string
+  ) => {
     const targetAddr = (overrideAddress ?? addressInput).trim();
+    const targetDongHo = (overrideDongHo ?? (overrideAddress ? "" : dongHoInput)).trim();
     if (overrideAddress) {
       setAddressInput(overrideAddress);
+      setDongHoInput(targetDongHo);
     }
 
     setValidating(true);
@@ -513,7 +532,7 @@ export function Pipeline2Simulator({ onRecordAudit }: Pipeline2SimulatorProps) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           address: targetAddr,
-          dongHo: overrideAddress ? "" : dongHoInput.trim(),
+          dongHo: targetDongHo,
         }),
       });
       const parsed = await parseJsonResponse<
@@ -546,9 +565,9 @@ export function Pipeline2Simulator({ onRecordAudit }: Pipeline2SimulatorProps) {
       setAddressError(null);
 
       if (isNewProperty) {
-        setAskingPrice(nextProp.suggestedAskingPrice || "");
-        if (nextProp.suggestedHighlightNote) {
-          setHighlightNote(nextProp.suggestedHighlightNote);
+        setAskingPrice(preservePrice || nextProp.suggestedAskingPrice || "");
+        if (preserveHighlight || nextProp.suggestedHighlightNote) {
+          setHighlightNote(preserveHighlight || nextProp.suggestedHighlightNote || "");
         }
         const hasCustomUploads = photos.some((p) => p.id.startsWith("upload-"));
         if (!hasCustomUploads) {
@@ -570,6 +589,29 @@ export function Pipeline2Simulator({ onRecordAudit }: Pipeline2SimulatorProps) {
       setValidating(false);
     }
   };
+
+  useEffect(() => {
+    if (
+      !initialPropertyFromSearch ||
+      initialPropertyFromSearch.token === lastSearchTokenRef.current
+    ) {
+      return;
+    }
+    lastSearchTokenRef.current = initialPropertyFromSearch.token;
+    if (initialPropertyFromSearch.askingPrice) {
+      setAskingPrice(initialPropertyFromSearch.askingPrice);
+    }
+    if (initialPropertyFromSearch.highlightNote) {
+      setHighlightNote(initialPropertyFromSearch.highlightNote);
+    }
+    void validateAddress(
+      initialPropertyFromSearch.address,
+      initialPropertyFromSearch.dongHo || "",
+      initialPropertyFromSearch.askingPrice,
+      initialPropertyFromSearch.highlightNote
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialPropertyFromSearch]);
 
   const handlePhotoUpload = (e: ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
